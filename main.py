@@ -1,71 +1,79 @@
 #!/usr/bin/env python3
-"""Emit the one-line home recipe for the make.fun bounty.
+"""Print the Taste of Home entry and copy it to the output folder.
 
-Reads entry.txt next to this script, checks it is a single line of at
-most 140 characters, writes it to $MAKEFUN_OUTPUT_DIR/entry.txt
-(default /output/entry.txt), and prints it to stdout.
+The dish-and-trick line itself lives in entry.txt beside this file.
+Keeping the wording in a plain text file means the submitted line can
+be counted, diffed and hashed without opening any code, and a wording
+change can never break the runner with a quoting mistake.
 
-Why the script is shaped this way:
+Behaviour, step by step:
 
-* The recipe line lives in entry.txt, not in a string literal here,
-  so the exact submitted wording can be diffed and hashed on its own
-  without touching code, and a wording tweak never risks a syntax
-  error in the runner.
-* The source path is resolved relative to this file rather than the
-  caller's working directory, because the judging harness may launch
-  the script from anywhere; a cwd-relative open would then read the
-  wrong file or fail outright.
-* Validation mirrors the bounty rules before anything is written:
-  non-empty, exactly one line, at most 140 characters (the brief
-  states no numeric cap, so the entry keeps to the 140-character
-  limit of similar one-line bounties). Failing loudly beats emitting
-  an entry the scorer would reject as malformed.
-* Only trailing CR/LF characters are stripped, never spaces, so the
-  character count and emitted bytes match the authored line exactly.
-* The output directory comes from MAKEFUN_OUTPUT_DIR (default
-  /output) and is created if missing, so harness and dry runs agree.
-* The file gets one trailing newline and mode 0644, and the line is
-  printed to stdout too, so artifact and log cannot disagree.
+1. Locate entry.txt relative to this script, not the caller's working
+   directory, because the judging harness may start the process from
+   anywhere on disk.
+2. Read it as UTF-8 and drop only the trailing newline characters.
+   Spaces are left alone so the byte count stays exactly as authored.
+3. Refuse anything that is empty, spans more than one line, or runs
+   past 140 characters. The brief sets no numeric cap; 140 is the
+   limit this entry was written to, and failing loudly here beats
+   handing the scorer a malformed artifact.
+4. Write the line, plus one trailing newline, to entry.txt inside
+   $MAKEFUN_OUTPUT_DIR (default /output), creating that folder when
+   it does not exist yet, and echo the same line to stdout so the
+   artifact and the run log can never disagree.
 """
 
 import os
 import sys
 from pathlib import Path
 
-MAX_CHARS = 140
+# The self-imposed cap the entry was drafted against; see step 3 above.
+LIMIT = 140
 
 
-def fail(message):
-    print(f"error: {message}", file=sys.stderr)
-    return 1
+def load_entry(folder):
+    """Return the single authored line stored in folder/entry.txt."""
+    raw = (folder / "entry.txt").read_text(encoding="utf-8")
+    return raw.rstrip("\r\n")
+
+
+def check_entry(line):
+    """Return an error message when the line breaks the entry rules."""
+    if not line.strip():
+        return "entry.txt holds no text"
+    if "\n" in line or "\r" in line:
+        return "entry.txt must hold exactly one line"
+    if len(line) > LIMIT:
+        return f"entry runs to {len(line)} characters, past {LIMIT}"
+    return None
+
+
+def emit(line):
+    """Write the line to the output folder and mirror it on stdout."""
+    target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "entry.txt"
+    target.write_text(line + "\n", encoding="utf-8")
+    os.chmod(target, 0o644)
+    print(line)
 
 
 def main():
-    here = Path(__file__).resolve().parent
-    source = here / "entry.txt"
+    folder = Path(__file__).resolve().parent
     try:
-        raw = source.read_text(encoding="utf-8")
+        line = load_entry(folder)
     except OSError as exc:
-        return fail(f"cannot read {source}: {exc}")
-
-    line = raw.rstrip("\r\n")
-    if not line.strip():
-        return fail("entry is empty")
-    if "\n" in line or "\r" in line:
-        return fail("entry must be exactly one line")
-    if len(line) > MAX_CHARS:
-        return fail(f"entry is {len(line)} characters, over the {MAX_CHARS} limit")
-
-    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+        print(f"cannot read the entry file: {exc}", file=sys.stderr)
+        return 1
+    problem = check_entry(line)
+    if problem is not None:
+        print(f"bad entry: {problem}", file=sys.stderr)
+        return 1
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / "entry.txt"
-        out_path.write_text(line + "\n", encoding="utf-8")
-        os.chmod(out_path, 0o644)
+        emit(line)
     except OSError as exc:
-        return fail(f"cannot write output: {exc}")
-
-    print(line)
+        print(f"cannot write the output file: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
